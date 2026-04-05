@@ -2,6 +2,7 @@
 processor.py — data cleaning and transformation pipeline.
 Contains Medium-energy blocks: list iteration, grouping, sorting.
 """
+import statistics
 from collections import defaultdict
 from typing import Any
 
@@ -50,13 +51,26 @@ def compute_category_stats(groups: dict[str, list[dict]]) -> dict[str, dict]:
 
 
 def filter_outliers(records: list[dict], z_threshold: float = 2.5) -> list[dict]:
-    """Remove records whose value is more than z_threshold standard deviations from mean."""
+    """Remove records whose value is more than z_threshold standard deviations from mean.
+    Uses statistics.mean/stdev from stdlib — lower energy than manual two-pass calc.
+    """
     if not records:
         return []
     values = [r["value"] for r in records]
-    mean = sum(values) / len(values)
-    variance = sum((v - mean) ** 2 for v in values) / len(values)
-    std = variance ** 0.5
+    if len(values) < 2:
+        return records
+    mean = statistics.mean(values)
+    std = statistics.stdev(values)
     if std == 0:
         return records
     return [r for r in records if abs(r["value"] - mean) / std <= z_threshold]
+
+
+def deduplicate(records: list[dict], key: str = "id") -> list[dict]:
+    """Remove duplicate records by key using a dict — O(n) instead of O(n^2)."""
+    seen: dict = {}
+    for rec in records:
+        k = rec.get(key)
+        if k not in seen:
+            seen[k] = rec
+    return list(seen.values())
