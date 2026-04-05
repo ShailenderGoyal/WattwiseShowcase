@@ -8,22 +8,37 @@ from typing import List, Tuple
 from diff_analyser import BlockDiff  # type: ignore
 from cost import compute_co2_delta_kg  # type: ignore
 
-# Unique HTML markers to allow finding and editing existing bot comments
+# Unique HTML markers so the bot can find and edit its own comments
 DEV_COMMENT_MARKER = "<!-- wattwise-dev-comment -->"
 MGR_COMMENT_MARKER = "<!-- wattwise-mgr-comment -->"
 
 TIER_EMOJI = {"Low": "🟢", "Medium": "🟡", "High": "🔴", "Unknown": "⚪"}
 CHANGE_EMOJI = {"new": "➕", "modified": "✏️", "removed": "➖"}
 
+# Rows to show inline before collapsing the rest into <details>
+TABLE_INLINE_LIMIT = 15
 
-def _tier_label(tier: str) -> str:
+
+def _tier(tier: str) -> str:
     return f"{TIER_EMOJI.get(tier, '⚪')} {tier}"
 
 
-def _fmt_cost(usd: float) -> str:
-    """Format a dollar amount with sign."""
-    sign = "+" if usd > 0 else ""
-    return f"{sign}${usd:.2f}/yr"
+def _fmt_cost(inr: float) -> str:
+    """Format an INR amount with sign. Uses enough precision to be meaningful."""
+    sign = "+" if inr > 0 else ("-" if inr < 0 else "")
+    abs_val = abs(inr)
+    if abs_val == 0:
+        return "₹0.00/yr"
+    elif abs_val >= 100:
+        return f"{sign}₹{abs_val:,.0f}/yr"
+    elif abs_val >= 1:
+        return f"{sign}₹{abs_val:.2f}/yr"
+    elif abs_val >= 0.01:
+        return f"{sign}₹{abs_val:.4f}/yr"
+    else:
+        # Show in paise (1 ₹ = 100 paise) for very small values
+        paise = abs_val * 100
+        return f"{sign}{paise:.2f}p/yr"
 
 
 def _summarise(diffs: List[BlockDiff]) -> Tuple[int, int, int, float, int]:
@@ -39,6 +54,21 @@ def _summarise(diffs: List[BlockDiff]) -> Tuple[int, int, int, float, int]:
     return new_count, improved, regressed, net_delta, new_high
 
 
+def _build_table_rows(diffs: List[BlockDiff]) -> List[str]:
+    """Build markdown table rows sorted by absolute cost impact (largest first)."""
+    sorted_diffs = sorted(diffs, key=lambda d: abs(d.cost_delta), reverse=True)
+    rows = []
+    for d in sorted_diffs:
+        before = _tier(d.base.energy_tier) if d.base else "—"
+        after  = _tier(d.head.energy_tier) if d.head else "—"
+        icon   = CHANGE_EMOJI.get(d.change_type, "")
+        rows.append(
+            f"| `{d.file_path}` | {icon} `{d.block_type}` "
+            f"| {d.start_line} | {before} | {after} | {_fmt_cost(d.cost_delta)} |"
+        )
+    return rows
+
+
 def build_developer_comment(
     diffs: List[BlockDiff],
     pr_author: str,
@@ -48,92 +78,101 @@ def build_developer_comment(
     regression_threshold_cost: float,
 ) -> str:
     new_count, improved, regressed, net_delta, new_high = _summarise(diffs)
-
     gate_triggered = (
         new_high > max_new_high_blocks or net_delta > regression_threshold_cost
     )
 
-    # ── Banner ──────────────────────────────────────────────────────────
+    # ── Banner ───────────────────────────────────────────────────────────
     if net_delta < -0.001:
-        banner = "🟢 **Energy improvement** — this PR reduces estimated energy cost."
-    elif net_delta > 0.001:
-        banner = "🔴 **Energy regression** — this PR increases estimated energy cost."
+        banner = "🟢 **Energy improvement** — this PR reduces estimated annual energy cost."
+        banner_bg = "tip"
+    elif gate_triggered:
+        banner = "🔴 **Energy regression** — this PR increases estimated energy cost above the threshold."
+        banner_bg = "warning"
     else:
         banner = "⚪ **No significant energy change** detected in this PR."
+        banner_bg = "note"
 
     lines: List[str] = [
         DEV_COMMENT_MARKER,
-        "## ⚡ WattWise Energy Gate — Developer Report",
+        "## ⚡ WattWise Energy Gate",
         "",
-        banner,
-        "",
-        f"**Net cost delta:** {_fmt_cost(net_delta)} &nbsp;|&nbsp; "
-        f"**New blocks:** {new_count} &nbsp;|&nbsp; "
-        f"**Improved:** {improved} &nbsp;|&nbsp; "
-        f"**Regressed:** {regressed}",
+        f"> [!{banner_bg.upper()}]",
+        f"> {banner}",
         "",
     ]
 
-    # ── Block diff table ─────────────────────────────────────────────────
+    # ── Metric pills ─────────────────────────────────────────────────────
+    lines += [
+        "| Metric | Value |",
+        "|--------|-------|",
+        f"| Net annual cost impact | **{_fmt_cost(net_delta)}** |",
+        f"| New blocks introduced | {new_count} |",
+        f"| New 🔴 High-energy blocks | **{new_high}** |",
+        f"| Blocks improved | {improved} |",
+        f"| Blocks regressed | {regressed} |",
+        "",
+    ]
+
+    # ── Block diff table ──────────────────────────────────────────────────
     if diffs:
-        lines += [
+        header = [
             "### Block-level energy diff",
             "",
-            "| File | Block | Line | Before | After | Cost Delta |",
-            "|------|-------|------|--------|-------|------------|",
+            "| File | Block | Line | Before | After | Cost Δ/yr |",
+            "|------|-------|-----:|--------|-------|----------:|",
         ]
-        for d in sorted(diffs, key=lambda x: (x.file_path, x.start_line)):
-            before_tier = _tier_label(d.base.energy_tier) if d.base else "—"
-            after_tier = _tier_label(d.head.energy_tier) if d.head else "—"
-            delta_str = _fmt_cost(d.cost_delta)
-            change_icon = CHANGE_EMOJI.get(d.change_type, "")
-            lines.append(
-                f"| `{d.file_path}` | {change_icon} `{d.block_type}` "
-                f"| {d.start_line} | {before_tier} | {after_tier} | {delta_str} |"
-            )
-        lines.append("")
+        rows = _build_table_rows(diffs)
+
+        if len(rows) <= TABLE_INLINE_LIMIT:
+            lines += header + rows + [""]
+        else:
+            # Show top N inline, collapse the rest
+            lines += header + rows[:TABLE_INLINE_LIMIT] + [""]
+            lines += [
+                f"<details><summary>Show {len(rows) - TABLE_INLINE_LIMIT} more blocks…</summary>",
+                "",
+                "| File | Block | Line | Before | After | Cost Δ/yr |",
+                "|------|-------|-----:|--------|-------|----------:|",
+            ]
+            lines += rows[TABLE_INLINE_LIMIT:]
+            lines += ["", "</details>", ""]
     else:
         lines += ["*No block-level changes detected.*", ""]
 
-    # ── Gate status ──────────────────────────────────────────────────────
+    # ── Gate verdict ──────────────────────────────────────────────────────
+    lines += ["---", ""]
     if gate_triggered and require_approval:
-        lines += [
-            "---",
-            "### 🚫 Manager approval required",
-            "",
-        ]
-        reasons: List[str] = []
+        lines += ["### 🚫 Approval required", ""]
         if new_high > max_new_high_blocks:
-            reasons.append(
-                f"- **{new_high} new High-energy block(s)** introduced "
-                f"(threshold: `max_new_high_blocks: {max_new_high_blocks}` in `.wattwise.yml`)"
+            lines.append(
+                f"- **{new_high} new High-energy block(s)** exceed the limit "
+                f"(`max_new_high_blocks: {max_new_high_blocks}` in `.wattwise.yml`)"
             )
         if net_delta > regression_threshold_cost:
-            reasons.append(
-                f"- **Net cost increase ${net_delta:.2f}/yr** exceeds "
-                f"threshold (threshold: `regression_threshold_cost: {regression_threshold_cost}` in `.wattwise.yml`)"
+            lines.append(
+                f"- **Net cost {_fmt_cost(net_delta)}** exceeds the regression threshold "
+                f"(`regression_threshold_cost: {regression_threshold_cost}` in `.wattwise.yml`)"
             )
-        lines += reasons
-        lines += [""]
+        lines.append("")
         if block_on_gate_failure:
             lines += [
-                "> ⛔ Merge is **blocked** until an energy manager approves. "
-                "They will be notified separately.",
+                "> [!CAUTION]",
+                "> Merge is **blocked** until an energy manager approves.",
                 "",
             ]
-    elif not diffs:
-        pass  # nothing to report
     else:
         lines += [
-            "---",
-            "✅ Energy gate **passed** — no manager approval required.",
+            "> [!TIP]",
+            "> Energy gate **passed** — no manager approval required.",
             "",
         ]
 
     lines += [
-        "---",
-        "<sub>Powered by [WattWise](https://github.com/your-org/WattWise) · "
-        "Energy estimates use pre-trained ML models on AST features.</sub>",
+        "<sub>⚡ [WattWise](https://github.com/ShailenderGoyal/WattWise) · "
+        "Energy estimates use pre-trained ML models · "
+        "Cost at ₹8/kWh, India grid · "
+        "CO₂ at 0.716 kg/kWh (CEA 2023)</sub>",
     ]
 
     return "\n".join(lines)
@@ -145,18 +184,17 @@ def build_manager_comment(
     pr_number: int,
     pr_title: str,
     affected_files: List[str],
-    aws_rate_kwh: float,
+    rate_kwh: float,
     manager_handles: List[str],
 ) -> str:
     new_count, improved, regressed, net_delta, new_high = _summarise(diffs)
-    co2_delta_kg = compute_co2_delta_kg(net_delta, aws_rate_kwh)
+    co2_delta_kg = compute_co2_delta_kg(net_delta, rate_kwh)
 
-    # Mention each manager
     mentions = " ".join(f"@{m}" for m in manager_handles) if manager_handles else ""
 
     lines: List[str] = [
         MGR_COMMENT_MARKER,
-        "## 🔋 WattWise Energy Gate — Manager Approval Required",
+        "## 🔋 WattWise — Manager Approval Required",
         "",
     ]
 
@@ -164,39 +202,40 @@ def build_manager_comment(
         lines += [f"**Attention:** {mentions}", ""]
 
     lines += [
-        f"PR **#{pr_number}** by @{pr_author} — *{pr_title}*",
+        f"**PR #{pr_number}** · @{pr_author} · *{pr_title}*",
         "",
-        "### Business Impact Summary",
+        "### Business Impact",
         "",
-        "| Metric | Value |",
-        "|--------|-------|",
-        f"| Annual cost impact | {_fmt_cost(net_delta)} |",
-        f"| CO₂ delta | {co2_delta_kg:+.3f} kg/yr |",
-        f"| New High-energy blocks | {new_high} |",
-        f"| Blocks improved | {improved} |",
-        f"| Affected files | {len(affected_files)} |",
+        "| | |",
+        "|---|---|",
+        f"| 💰 Annual cost impact | **{_fmt_cost(net_delta)}** |",
+        f"| 🌿 CO₂ delta | **{co2_delta_kg:+.3f} kg/yr** |",
+        f"| 🔴 New High-energy blocks | **{new_high}** |",
+        f"| 🟢 Blocks improved | {improved} |",
+        f"| 📁 Files affected | {len(affected_files)} |",
         "",
-        "**Affected files:**",
     ]
-    for f in affected_files:
-        lines.append(f"- `{f}`")
+
+    if affected_files:
+        files_str = " · ".join(f"`{f}`" for f in affected_files[:6])
+        if len(affected_files) > 6:
+            files_str += f" · *+{len(affected_files) - 6} more*"
+        lines += [files_str, ""]
 
     lines += [
-        "",
         "---",
-        "### How to respond",
+        "### Action required",
         "",
-        "Reply to this PR with one of the following commands:",
+        "Reply with a slash command:",
         "",
-        "| Command | Effect |",
-        "|---------|--------|",
-        "| `/wattwise approve` | Approve — unblocks the merge |",
-        "| `/wattwise reject [reason]` | Request changes — keeps merge blocked |",
+        "```",
+        "/wattwise approve",
+        "/wattwise reject [reason]",
+        "```",
         "",
         "> Only listed energy managers can approve or reject.",
         "",
-        "---",
-        "<sub>Powered by [WattWise](https://github.com/your-org/WattWise)</sub>",
+        "<sub>⚡ WattWise Energy Gate · Cost at ₹8/kWh · CO₂ at 0.716 kg/kWh (CEA 2023)</sub>",
     ]
 
     return "\n".join(lines)
@@ -210,22 +249,13 @@ def build_approval_edit(
     timestamp: str = "",
 ) -> str:
     """Append a decision block to the existing manager comment."""
-    if decision == "approved":
-        icon = "✅"
-        label = "APPROVED"
-    else:
-        icon = "❌"
-        label = "CHANGES REQUESTED"
+    icon  = "✅" if decision == "approved" else "❌"
+    label = "APPROVED" if decision == "approved" else "CHANGES REQUESTED"
 
-    decision_block = [
-        "",
-        "---",
-        f"### {icon} Decision: {label}",
-        f"**By:** @{decided_by}",
-    ]
+    block = ["", "---", f"### {icon} {label}", f"**By:** @{decided_by}"]
     if timestamp:
-        decision_block.append(f"**At:** {timestamp}")
+        block.append(f"**At:** {timestamp}")
     if reason:
-        decision_block.append(f"**Reason:** {reason}")
+        block.append(f"**Reason:** {reason}")
 
-    return original_body + "\n" + "\n".join(decision_block)
+    return original_body + "\n" + "\n".join(block)

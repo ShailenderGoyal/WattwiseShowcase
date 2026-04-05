@@ -11,29 +11,26 @@ jobs:
     name: Energy Analysis
     runs-on: ubuntu-latest
     permissions:
-      contents: read        # git show for file contents
-      pull-requests: write  # post comments
-      statuses: write       # set commit status
-      issues: write         # apply labels
+      contents: read
+      pull-requests: write
+      statuses: write
+      issues: write
 
     steps:
-      - name: Checkout repository (full history)
+      - name: Checkout (full history for git show)
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0    # required so git show can reach base SHA
+          fetch-depth: 0
 
-      - name: Set up Python
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install WattWise ML dependencies
+      - name: Install dependencies
         run: |
-          pip install --upgrade pip
-          # WattWise backend dependencies
-          pip install numpy pandas scikit-learn xgboost joblib
-          # Bot dependencies
-          pip install -r wattwise-bot/requirements.txt
+          pip install --upgrade pip --quiet
+          pip install numpy pandas scikit-learn xgboost joblib pyyaml requests --quiet
 
       - name: Run WattWise energy analysis
         env:

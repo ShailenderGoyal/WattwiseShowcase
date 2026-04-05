@@ -1,16 +1,16 @@
-# .wattwise.yml — WattWise Energy Gate configuration for showcase repo
+# .wattwise.yml — WattWise Energy Gate configuration
 
 energy:
   require_manager_approval: true
   max_new_high_blocks: 0          # any new High block triggers approval
-  regression_threshold_cost: 5    # OR: net cost increase > $5/yr triggers approval
-  block_on_gate_failure: true     # false = warn-only mode
+  regression_threshold_cost: 500  # OR: net cost increase > ₹500/yr triggers approval
+  block_on_gate_failure: true
 
 managers:
-  - ShailenderGoyal               # repo owner can self-approve for demo purposes
+  - ShailenderGoyal
 
 cost:
-  aws_rate_kwh: 0.096
+  rate_kwh: 8.0                   # ₹/kWh — India average electricity rate
   default_calls_per_day:
     FunctionDef: 10000
     For: 50000

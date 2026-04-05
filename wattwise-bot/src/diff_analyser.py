@@ -44,7 +44,7 @@ def _add_python_dir(python_dir: str) -> None:
 def _run_wattwise(
     code: str,
     python_dir: str,
-    aws_rate_kwh: float,
+    rate_kwh: float,
     calls_per_day: Dict[str, int],
 ) -> List[BlockResult]:
     """
@@ -53,7 +53,6 @@ def _run_wattwise(
     """
     _add_python_dir(python_dir)
 
-    # Import here so path is already set
     from extract_features import extract_code_blocks  # type: ignore
     from predict_energy import EnergyPredictor        # type: ignore
     from cost import compute_cost_per_year             # type: ignore
@@ -63,7 +62,6 @@ def _run_wattwise(
 
     raw_blocks = extract_code_blocks(code)
 
-    # extract_code_blocks returns a dict on syntax error
     if isinstance(raw_blocks, dict) and "error" in raw_blocks:
         return []
 
@@ -84,7 +82,7 @@ def _run_wattwise(
                 energy_tier=pred.get("energy_tier", "Unknown"),
                 tier_confidence=pred.get("tier_confidence", 0.0),
                 cost_per_year=compute_cost_per_year(
-                    energy_j, block_type, aws_rate_kwh, calls_per_day
+                    energy_j, block_type, rate_kwh, calls_per_day
                 ),
             )
         )
@@ -116,7 +114,7 @@ def _git_show(repo_path: str, sha: str, rel_path: str) -> Optional[str]:
         cwd=repo_path,
     )
     if result.returncode != 0:
-        return None  # file didn't exist at this sha (e.g., newly added)
+        return None
     return result.stdout
 
 
@@ -153,7 +151,7 @@ def _diff_block_lists(
             head_b = head_blocks[best_match_idx]
             cost_delta = head_b.cost_per_year - base_b.cost_per_year
 
-            # Skip truly unchanged blocks (same tier, cost delta < $0.001/yr)
+            # Skip truly unchanged blocks
             if head_b.energy_tier == base_b.energy_tier and abs(cost_delta) < 0.001:
                 continue
 
@@ -169,7 +167,6 @@ def _diff_block_lists(
                 )
             )
         else:
-            # Block removed in head
             diffs.append(
                 BlockDiff(
                     file_path=file_path,
@@ -182,7 +179,6 @@ def _diff_block_lists(
                 )
             )
 
-    # Remaining head blocks are new
     for idx, head_b in enumerate(head_blocks):
         if idx not in matched_head_indices:
             diffs.append(
@@ -205,16 +201,13 @@ def analyse_pr(
     head_sha: str,
     repo_path: str,
     python_dir: str,
-    aws_rate_kwh: float = 0.096,
+    rate_kwh: float = 8.0,
     calls_per_day: Dict[str, int] | None = None,
 ) -> List[BlockDiff]:
-    """
-    Main entry point. Returns all non-trivial BlockDiff items for a PR.
-    """
+    """Main entry point. Returns all non-trivial BlockDiff items for a PR."""
     if calls_per_day is None:
-        from cost import DEFAULT_CALLS_PER_DAY  # type: ignore
         _add_python_dir(python_dir)
-        from cost import DEFAULT_CALLS_PER_DAY
+        from cost import DEFAULT_CALLS_PER_DAY  # type: ignore
         calls_per_day = DEFAULT_CALLS_PER_DAY
 
     changed_files = _get_changed_py_files(base_sha, head_sha, repo_path)
@@ -226,14 +219,12 @@ def analyse_pr(
         head_code = _git_show(repo_path, head_sha, rel_path)
 
         base_blocks = (
-            _run_wattwise(base_code, python_dir, aws_rate_kwh, calls_per_day)
-            if base_code is not None
-            else []
+            _run_wattwise(base_code, python_dir, rate_kwh, calls_per_day)
+            if base_code is not None else []
         )
         head_blocks = (
-            _run_wattwise(head_code, python_dir, aws_rate_kwh, calls_per_day)
-            if head_code is not None
-            else []
+            _run_wattwise(head_code, python_dir, rate_kwh, calls_per_day)
+            if head_code is not None else []
         )
 
         file_diffs = _diff_block_lists(base_blocks, head_blocks, rel_path)

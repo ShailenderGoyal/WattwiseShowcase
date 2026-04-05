@@ -22,7 +22,7 @@ DEFAULT_CALLS_PER_DAY: Dict[str, int] = {
 
 @dataclass
 class CostConfig:
-    aws_rate_kwh: float = 0.096
+    rate_kwh: float = 8.0  # ₹/kWh — India average electricity rate
     default_calls_per_day: Dict[str, int] = field(default_factory=lambda: dict(DEFAULT_CALLS_PER_DAY))
 
 
@@ -30,7 +30,7 @@ class CostConfig:
 class WattwiseConfig:
     require_manager_approval: bool = True
     max_new_high_blocks: int = 0
-    regression_threshold_cost: float = 50.0
+    regression_threshold_cost: float = 500.0  # ₹/yr
     block_on_gate_failure: bool = True
     managers: List[str] = field(default_factory=list)
     cost: CostConfig = field(default_factory=CostConfig)
@@ -53,8 +53,11 @@ def load_config(repo_path: Optional[str] = None) -> WattwiseConfig:
     managers_section = raw.get("managers", [])
     cost_section = raw.get("cost", {})
 
+    # Support both old key (aws_rate_kwh) and new key (rate_kwh) for compatibility
+    rate = cost_section.get("rate_kwh", cost_section.get("aws_rate_kwh", 8.0))
+
     cost_cfg = CostConfig(
-        aws_rate_kwh=float(cost_section.get("aws_rate_kwh", 0.096)),
+        rate_kwh=float(rate),
         default_calls_per_day={
             **DEFAULT_CALLS_PER_DAY,
             **{k: int(v) for k, v in cost_section.get("default_calls_per_day", {}).items()},
@@ -64,7 +67,7 @@ def load_config(repo_path: Optional[str] = None) -> WattwiseConfig:
     return WattwiseConfig(
         require_manager_approval=bool(energy_section.get("require_manager_approval", True)),
         max_new_high_blocks=int(energy_section.get("max_new_high_blocks", 0)),
-        regression_threshold_cost=float(energy_section.get("regression_threshold_cost", 50.0)),
+        regression_threshold_cost=float(energy_section.get("regression_threshold_cost", 500.0)),
         block_on_gate_failure=bool(energy_section.get("block_on_gate_failure", True)),
         managers=[str(m).lstrip("@") for m in managers_section],
         cost=cost_cfg,
