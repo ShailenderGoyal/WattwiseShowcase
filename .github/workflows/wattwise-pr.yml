@@ -1,0 +1,47 @@
+name: WattWise Energy Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '**.py'
+
+jobs:
+  energy-gate:
+    name: Energy Analysis
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read        # git show for file contents
+      pull-requests: write  # post comments
+      statuses: write       # set commit status
+      issues: write         # apply labels
+
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0    # required so git show can reach base SHA
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install WattWise ML dependencies
+        run: |
+          pip install --upgrade pip
+          # WattWise backend dependencies
+          pip install numpy pandas scikit-learn xgboost joblib
+          # Bot dependencies
+          pip install -r wattwise-bot/requirements.txt
+
+      - name: Run WattWise energy analysis
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_EVENT_NAME: pull_request
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO_PATH: ${{ github.workspace }}
+          PYTHON_DIR: ${{ github.workspace }}/python
+        run: python wattwise-bot/src/main.py
